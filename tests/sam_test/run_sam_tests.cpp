@@ -5,6 +5,7 @@
 #include "cases/test_sam_map_sides.cpp"
 #include "cases/test_fused_map.cpp"
 #include "cases/test_stencil_pattern.cpp"
+#include "cases/test_map_schedule.cpp"
 
 int main()
 {
@@ -46,6 +47,9 @@ int main()
 	std::cout << "\nRunning fused pattern extension tests..." << std::endl;
 	testFusedMapSmall();
 	testFusedMapCD2D();
+
+	std::cout << "\nRunning map schedule tests..." << std::endl;
+	testMapScheduleCD2D();
 
 	std::cout << "\nRunning stencil and explicit pattern tests..." << std::endl;
 	testStencilPatternOffsets();

@@ -31,7 +31,8 @@ struct GlobalThresholdPattern { double globalThreshold; };
 /// off-diagonal magnitude in the same row. The diagonal is always kept.
 struct ColumnThresholdPattern { double columnThreshold; };
 
-/// Keeps up to `fixedNNZ` largest-magnitude entries in each candidate row.
+/// Keeps the diagonal and up to `fixedNNZ - 1` largest-magnitude off-diagonal
+/// entries in each candidate row. The diagonal is always kept.
 struct FixedNNZPattern { size_t fixedNNZ; };
 
 /// Keeps off-diagonal entries that pass both global and row-relative thresholds.
@@ -449,39 +450,46 @@ private:
     buildPattern(c, filter);
   }
 
-  // Keeps the lfil largest-magnitude entries in each row.
+  // Keeps the diagonal and the lfil - 1 largest-magnitude off-diagonals of each row,
+  // so a row has min(lfil, nnz_off + 1) entries (at least the diagonal). The diagonal
+  // is reserved rather than competing on magnitude: a scaled off-diagonal can exceed 1
+  // on a nonsymmetric row, and a zero or missing diagonal would never win.
   void computeFixedNNZPattern(const size_t lfil) {
     const candidateView c = prepareCandidate();
+    const size_t maxOff = lfil > 0 ? lfil - 1 : 0;
 
     // Scratch is local to each TBB worker because rows are filtered concurrently.
     tbb::enumerable_thread_specific<std::vector<std::pair<T, size_t>>> local_entries;
     auto filter = [&](size_t i, csr::index_t *dest) {
       const size_t rowStart = c.row_pointers[i];
       const size_t rowEnd = c.row_pointers[i + 1];
-      const size_t nnz = rowEnd - rowStart;
 
-      size_t count = std::min(lfil, nnz);
-
-      if (count == 0)
-        return size_t(0);
+      size_t nOff = 0;
+      for (size_t j = rowStart; j < rowEnd; ++j)
+        nOff += (c.col_indices[j] != i);
+      const size_t countOff = std::min(maxOff, nOff);
 
       if (dest) {
-        auto &col_entries = local_entries.local();
-        col_entries.clear();
-        col_entries.reserve(nnz);
+        dest[0] = i;
+        if (countOff > 0) {
+          auto &col_entries = local_entries.local();
+          col_entries.clear();
+          col_entries.reserve(nOff);
 
-        for (size_t j = rowStart; j < rowEnd; ++j) {
-          col_entries.emplace_back(std::abs(c.vals[j]), c.col_indices[j]);
-        }
+          for (size_t j = rowStart; j < rowEnd; ++j) {
+            if (c.col_indices[j] != i)
+              col_entries.emplace_back(std::abs(c.vals[j]), c.col_indices[j]);
+          }
 
-        std::nth_element(col_entries.begin(), col_entries.begin() + count - 1, col_entries.end(), std::greater<>{});
+          std::nth_element(col_entries.begin(), col_entries.begin() + countOff - 1, col_entries.end(), std::greater<>{});
 
-        for (size_t k = 0; k < count; ++k) {
-          dest[k] = col_entries[k].second;
+          for (size_t k = 0; k < countOff; ++k) {
+            dest[k + 1] = col_entries[k].second;
+          }
         }
       }
 
-      return count;
+      return countOff + 1;
     };
 
     buildPattern(c, filter);

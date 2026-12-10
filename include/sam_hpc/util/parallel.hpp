@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tbb/parallel_for.h>
+#include <tbb/partitioner.h>
 #include <tbb/parallel_reduce.h>
 #include <tbb/blocked_range.h>
 #include <tbb/task_arena.h>
@@ -30,6 +31,32 @@ inline spgemm_accumulator spgemm_acc = spgemm_accumulator::dense;
 
 inline const char* to_string(spgemm_accumulator a) {
   return a == spgemm_accumulator::dense ? "dense" : "hash";
+}
+
+/// How the map distributes its rows over threads. `dynamic` is TBB's default auto partitioner:
+/// ranges are split on demand and idle threads steal work. `static_blocks` gives each thread one
+/// contiguous block of equal row count, as OpenMP's schedule(static) does. `fine` hands out one
+/// row at a time (simple partitioner, grain 1). The map is bitwise identical under all three.
+enum class row_schedule { dynamic, static_blocks, fine };
+inline row_schedule map_schedule = row_schedule::dynamic;
+
+inline const char* to_string(row_schedule s) {
+  switch (s) {
+    case row_schedule::static_blocks: return "static";
+    case row_schedule::fine: return "fine";
+    default: return "dynamic";
+  }
+}
+
+/// Runs body(blocked_range) over [0, n) with the given schedule.
+template <class Body>
+void parallel_rows(size_t n, row_schedule s, const Body& body) {
+  if (s == row_schedule::static_blocks)
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, n), body, tbb::static_partitioner{});
+  else if (s == row_schedule::fine)
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, n, 1), body, tbb::simple_partitioner{});
+  else
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, n), body);
 }
 
 /// Minimum TBB chunk sizes for vector loops, row-wise matrix loops, and reductions.

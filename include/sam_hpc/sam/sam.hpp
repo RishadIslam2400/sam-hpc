@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <utility>
+#include <vector>
 
 #include "sam_hpc/core/CSRMatrix.hpp"
 #include "sam_hpc/util/parallel.hpp"
@@ -244,6 +245,15 @@ class SparseApproximateMap {
     }
   }
 
+  /// computeMap that also reports the busy time of each worker thread, in ms. Uses the
+  /// schedule in `map_schedule`; the map is the same under every schedule.
+  static void computeMapBusy(const csr::CSRMatrix<T>& targetMatrix, const csr::CSRMatrix<T>& sourceMatrix,
+                             const csr::CSRMatrix<int>& pattern, csr::CSRMatrix<T>& mappingMatrix,
+                             std::vector<double>& busy_ms)
+  {
+    computeMapImpl<false, false>(targetMatrix, sourceMatrix, pattern, mappingMatrix, nullptr, nullptr, &busy_ms);
+  }
+
   /// Computes a map and accumulates per-phase timing counters.
   static void computeMapProfiled(const csr::CSRMatrix<T>& targetMatrix, const csr::CSRMatrix<T>& sourceMatrix,
                                  const csr::CSRMatrix<int>& pattern, csr::CSRMatrix<T>& mappingMatrix,
@@ -464,7 +474,8 @@ class SparseApproximateMap {
   template <bool Profile, bool Residual>
   static void computeMapImpl(const csr::CSRMatrix<T>& targetMatrix, const csr::CSRMatrix<T>& sourceMatrix,
                              const csr::CSRMatrix<int>& pattern, csr::CSRMatrix<T>& mappingMatrix,
-                             sam_phase_times* profile, sam_residual* residual)
+                             sam_phase_times* profile, sam_residual* residual,
+                             std::vector<double>* busy_ms = nullptr)
   {
     mappingMatrix.m_rows = targetMatrix.m_rows;
     mappingMatrix.m_cols = targetMatrix.m_cols;
@@ -477,8 +488,12 @@ class SparseApproximateMap {
     tbb::enumerable_thread_specific<sam_internal_storage<T>> local_storages(std::max({mappingMatrix.m_cols, sourceMatrix.m_cols, static_cast<size_t>(pattern.m_cols)}));
     tbb::enumerable_thread_specific<sam_phase_times> local_profiles;
     tbb::enumerable_thread_specific<double> local_residuals(0.0);
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, mappingMatrix.m_rows),
+    // Busy time per worker thread, for measuring load balance (one clock pair per chunk).
+    tbb::enumerable_thread_specific<double> local_busy(0.0);
+    parallel_rows(mappingMatrix.m_rows, map_schedule,
       [&](const tbb::blocked_range<size_t>& r) {
+        using clock = std::chrono::steady_clock;
+        const clock::time_point t0 = busy_ms ? clock::now() : clock::time_point{};
         sam_internal_storage<T>& ls = local_storages.local();
         [[maybe_unused]] sam_phase_times& lp = local_profiles.local();
         [[maybe_unused]] double& lr = local_residuals.local();
@@ -489,8 +504,15 @@ class SparseApproximateMap {
                                       targetMatrix, sourceMatrix, ls, lp, lr,
                                       mappingMatrix.m_vals.data() + rowStart);
         }
+        if (busy_ms)
+          local_busy.local() += std::chrono::duration<double, std::milli>(clock::now() - t0).count();
       }
     );
+    if (busy_ms) {
+      busy_ms->clear();
+      for (const double b : local_busy)
+        busy_ms->push_back(b);
+    }
 
     // Merge thread-local counters after the parallel loop.
     if constexpr (Profile) {

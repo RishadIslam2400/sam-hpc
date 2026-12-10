@@ -211,10 +211,18 @@ void testFixedNNZSparsityPattern() {
 	fixedNNZPattern.computePattern();
 	const csr::CSRMatrix<int> *recievedPattern = fixedNNZPattern.getPattern();
 
-	// Expected pattern after symmetric diagonal scaling and S^2 extension.
+	/*
+		lfil = 2 keeps the diagonal plus the largest scaled off-diagonal. Scale factors
+		are 1/sqrt|a_ii|, or 1 where a_ii is zero or missing (row 3):
+		  row 0: |z_02| = 4/sqrt(3), |z_03| = 5          -> {0, 3}
+		  row 1: |z_10| = 2, |z_13| = 8 (both > |z_11|)  -> {1, 3}  diagonal reserved
+		  row 2: |z_21| = 2/sqrt(3), |z_23| = 4/sqrt(3)  -> {2, 3}
+		  row 3: no stored diagonal, |z_30| = 7           -> {0, 3}  diagonal inserted
+		S^2 with a full diagonal is the 2-hop neighbourhood of each row.
+	*/
 	std::vector<int> patternValuesCorrect(10, 1);
-	std::vector<size_t> patternRowPointersCorrect = {0, 3, 6, 8, 10};
-	std::vector<size_t> patternColIndicesCorrect = {0, 1, 3, 0, 2, 3, 0, 3, 2, 3};
+	std::vector<size_t> patternRowPointersCorrect = {0, 2, 5, 8, 10};
+	std::vector<size_t> patternColIndicesCorrect = {0, 3, 0, 1, 3, 0, 2, 3, 0, 3};
 
 	assertEquals(recievedPattern->m_row_pointers, patternRowPointersCorrect, "Incorrect internal row pointers");
 	assertEquals(recievedPattern->m_col_indices, patternColIndicesCorrect, "Incorrect internal column indices");

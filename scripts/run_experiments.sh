@@ -26,6 +26,10 @@
 #   amg       (cd2d only) the same pair with AMG as P_0 (sam / reuse / recompute). AMG setup is
 #             about as cheap as the map, so recompute wins.
 #   periodic  Recompute P every R steps on the long sequence: never recompute (sam) vs periodic for each R in PERIODS.
+#   balance   Load balance of the map on the pair: row-cost spread of each pattern (cost model,
+#             no timing) and the map time and per-thread busy time under the dynamic (TBB auto),
+#             static (equal contiguous blocks) and fine (one row per task) schedules, all three in
+#             one process per thread count. Patterns: S(A_0) and the three criteria, union.
 
 set -euo pipefail
 
@@ -38,6 +42,8 @@ cd "$ROOT"
 THREADS="${THREADS:-1 12 24 48 72 96}"   # scaling and e2e sweeps
 THREADS_MAIN="${THREADS_MAIN:-24}"       # params, sequence, level, periodic
 THREADS_SIDE="${THREADS_SIDE:-1 24 96}"  # left vs right map
+THREADS_BAL="${THREADS_BAL:-12 24 48 72 96}"  # balance: 1 thread is the same under every schedule
+BAL_REPS="${BAL_REPS:-3}"                # balance: map repetitions per schedule
 LEVELS="${LEVELS:-1 2 3}"
 MAP_REPS="${MAP_REPS:-5}"                # max map repetitions (min 3, 60 s budget)
 SOLVE_REPS="${SOLVE_REPS:-3}"            # timed solves per record for params/e2e/level/side
@@ -114,7 +120,7 @@ problem_topopt_big() {
 	SEQ_FIRST=21; SEQ_LAST=31
 	LONG_TARGET=20; LONG_FIRST=21; LONG_LAST=31
 	PERIODS="${TOPOPT_BIG_PERIODS:-5}"
-	SUPPORTED="${TOPOPT_BIG_EXPERIMENTS:-sequence,scaling,e2e}"
+	SUPPORTED="${TOPOPT_BIG_EXPERIMENTS:-sequence,scaling,e2e,balance}"
 	SOLVER="${TOPOPT_BIG_SOLVER:---precond ilut --ilut-fill 80 --ilut-droptol 1e-3 --gmres-restart 2000 --gmres-maxit 2000 --gmres-tol 1e-8 --precond-side right}"
 	AMG_SOLVERS=()
 	AMG_GMRES=""
@@ -142,7 +148,7 @@ problem_elast3d() {
 	SOLVER="${ELAST3D_SOLVER:---precond ilut --ilut-fill 80 --ilut-droptol 1e-3 --gmres-restart 2000 --gmres-maxit 2000 --gmres-tol 1e-8 --precond-side right}"
 	AMG_SOLVERS=()
 	AMG_GMRES=""
-	SUPPORTED="${ELAST3D_EXPERIMENTS:-params,sequence,scaling,e2e,level,periodic}"
+	SUPPORTED="${ELAST3D_EXPERIMENTS:-params,sequence,scaling,e2e,level,periodic,balance}"
 
 	GLOBAL_SWEEP="${ELAST3D_GLOBAL_SWEEP:-0.01,0.05,0.1,0.2,0.3,0.5}"
 	COLUMN_SWEEP="${ELAST3D_COLUMN_SWEEP:-0.05,0.1,0.2,0.3,0.4,0.5}"
@@ -159,7 +165,7 @@ problem_elast3d() {
 # Command line
 # ---------------------------------------------------------------------------------------
 PROBLEMS="cd2d,topopt,topopt_big,elast3d"
-EXPERIMENTS="params,sequence,scaling,e2e,level,side,amg,periodic"
+EXPERIMENTS="params,sequence,scaling,e2e,level,side,amg,periodic,balance"
 OUTDIR=""
 DRY=0
 SKIP_BUILD=0
@@ -177,6 +183,7 @@ done
 OUTDIR="${OUTDIR:-$ROOT/results/paper_$(date +%Y-%m-%d_%H-%M)_$(hostname -s)}"
 PIPE="$BUILD/benchmarks/pipeline_bench"
 PHASE="$BUILD/benchmarks/phase_bench"
+BAL="$BUILD/benchmarks/balance_bench"
 
 has() { [[ ",$1," == *",$2,"* ]]; }
 
@@ -184,7 +191,7 @@ has() { [[ ",$1," == *",$2,"* ]]; }
 # Checks
 # ---------------------------------------------------------------------------------------
 PHYS_CORES=$(lscpu -p=CORE,SOCKET | grep -v '^#' | sort -u | wc -l)
-for t in $THREADS $THREADS_MAIN $THREADS_SIDE; do
+for t in $THREADS $THREADS_MAIN $THREADS_SIDE $THREADS_BAL; do
 	if [ "$t" -gt "$PHYS_CORES" ]; then
 		echo "error: $t threads requested but this machine has $PHYS_CORES physical cores" >&2
 		exit 1
@@ -329,6 +336,14 @@ exp_periodic() {
 	done
 }
 
+exp_balance() {
+	local d="$OUTDIR/$1/balance"
+	for t in $THREADS_BAL; do
+		run "$d/balance_t$t.log" "$BAL" -x "$MATRIX_DIR" -k "$BAL_REPS" -t "$t" \
+			-a "$TARGET" -b "$PAIR" -u union -p "target,global,column,fixed" $(chosen)
+	done
+}
+
 # ---------------------------------------------------------------------------------------
 # Collecting CSV rows: one file per (problem, experiment), with the run's file name as the
 # first column so every row knows which invocation (thread count, variant, ...) it came from.
@@ -339,7 +354,18 @@ collect() {
 	local first_log
 	first_log=$(ls "$dir"/*.log 2>/dev/null | head -1) || true
 	[ -n "$first_log" ] || return 0
-	if [ "$exp" = scaling ]; then
+	if [ "$exp" = balance ]; then
+		{ echo "run,pattern,variant,threads,schedule,map_min_ms,map_med_ms,reps,busy_max_ms,busy_mean_ms,workers"
+			for f in "$dir"/*.log; do grep '^CSVBAL,' "$f" | sed "s|^CSVBAL,|$(basename "$f" .log),|" || true; done
+		} > "$dir/balance.csv"
+		# The cost model does not depend on the run; one log has it for every thread count.
+		{ echo "pattern,variant,rows,mean_cost,cv,max_over_mean,top1pct_share"
+			grep '^CSVCOST,' "$first_log" | sed 's/^CSVCOST,//' || true
+		} > "$dir/cost.csv"
+		{ echo "pattern,variant,threads,static_model,bound"
+			grep '^CSVMODEL,' "$first_log" | sed 's/^CSVMODEL,//' || true
+		} > "$dir/model.csv"
+	elif [ "$exp" = scaling ]; then
 		{ echo "run,pattern,variant,threads,phase,ms"
 			for f in "$dir"/*.log; do grep '^CSV,' "$f" | sed "s|^CSV,|$(basename "$f" .log),|" || true; done
 		} > "$dir/phases.csv"
@@ -398,7 +424,7 @@ if [ "$DRY" = 0 ]; then
 fi
 
 for p in ${PROBLEMS//,/ }; do
-	SUPPORTED="params,sequence,scaling,e2e,level,side,amg,periodic"
+	SUPPORTED="params,sequence,scaling,e2e,level,side,amg,periodic,balance"
 	"problem_$p"
 	if [ ! -d "$MATRIX_DIR" ] && [ "$p" = cd2d ] && [ "$DRY" = 0 ]; then
 		echo "Generating the cd2d sequence into $MATRIX_DIR ..."
@@ -416,7 +442,7 @@ for p in ${PROBLEMS//,/ }; do
 			exit 1
 		fi
 	done
-	for e in params sequence scaling e2e level side amg periodic; do
+	for e in params sequence scaling e2e level side amg periodic balance; do
 		has "$EXPERIMENTS" "$e" || continue
 		has "$SUPPORTED" "$e" || { echo "[$p] skipping $e (not in this problem's experiment list)"; continue; }
 		"exp_$e" "$p"

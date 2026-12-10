@@ -8,6 +8,9 @@
 #include "sam_hpc/core/CSRMatrix.hpp"
 #include "sam_hpc/util/parallel.hpp"
 
+// TODO: The diagonal is always present so the walk strategy can be excluded
+// TODO: Dense index set is good enough. Remove hash index set from the code.
+
 namespace sam {
 
 namespace detail {
