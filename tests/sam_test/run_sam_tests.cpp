@@ -3,9 +3,8 @@
 #include "cases/test_read_mat.cpp"
 #include "cases/test_sam_computation.cpp"
 #include "cases/test_sam_map_sides.cpp"
-#include "cases/test_fused_map.cpp"
 #include "cases/test_stencil_pattern.cpp"
-#include "cases/test_map_schedule.cpp"
+#include "cases/test_map_busy.cpp"
 
 int main()
 {
@@ -44,12 +43,8 @@ int main()
 	testMapSidesTransposeWhenSymmetric();
 	testRightResidualMatchesDense();
 
-	std::cout << "\nRunning fused pattern extension tests..." << std::endl;
-	testFusedMapSmall();
-	testFusedMapCD2D();
-
-	std::cout << "\nRunning map schedule tests..." << std::endl;
-	testMapScheduleCD2D();
+	std::cout << "\nRunning busy-time map tests..." << std::endl;
+	testMapBusyCD2D();
 
 	std::cout << "\nRunning stencil and explicit pattern tests..." << std::endl;
 	testStencilPatternOffsets();

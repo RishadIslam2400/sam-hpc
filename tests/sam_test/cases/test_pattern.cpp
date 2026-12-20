@@ -178,7 +178,7 @@ void testColumnThresholdIgnoresDiagonal() {
 	assertEquals(p->m_row_pointers, std::vector<size_t>{0, 3, 5, 7, 9}, "Incorrect column-threshold row pointers");
 	assertEquals(p->m_col_indices, std::vector<size_t>{0, 1, 2, 0, 1, 0, 2, 0, 3}, "Incorrect column-threshold columns");
 
-	// The global threshold 1 - tau = 0.5 keeps only the diagonal: the two rules now differ.
+	// The global threshold 1 - tau = 0.5 keeps only the diagonal, so the two rules differ.
 	SparsityPattern<double, GlobalThresholdPattern> global(m, m, GlobalThresholdPattern{0.5}, 1);
 	global.computePattern();
 	assertEquals(global.getPattern()->m_row_pointers, std::vector<size_t>{0, 1, 2, 3, 4}, "Global threshold should keep the diagonal only");

@@ -76,7 +76,7 @@ void check_map(const std::string& label, const csr::CSRMatrix<double>& target,
   std::cout << "OK (relative residual " << exact.relative() << ")" << std::endl;
 }
 
-// read_mat reports missing or malformed fixtures instead of returning an empty matrix.
+// read_mat throws on a missing or malformed fixture.
 csr::CSRMatrix<double> read_fixture(const std::string& name) {
   return read_mat<double>((std::string(SAM_TEST_DATA_DIR) + name).c_str());
 }

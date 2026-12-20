@@ -1,10 +1,8 @@
 #include "sam_hpc/krylov/gmres.hpp"
-#include "sam_hpc/precond/amg.hpp"
+#include "sam_hpc/precond/ilut.hpp"
 #include "helpers.hpp"
 #include "testlib.hpp"
 #include "dummy_precond.hpp"
-#include "sam_hpc/precond/damped_jacobi.hpp"
-#include "sam_hpc/precond/coarsening/ruge_stuben.hpp"
 
 // The identity preconditioner provides the unpreconditioned baseline.
 void test_gmres_no_precond() {
@@ -26,59 +24,38 @@ void test_gmres_no_precond() {
 	std::cout << "OK" << std::endl;
 }
 
-// Right preconditioning monitors the true residual b - A x.
-void test_gmres_amg_precond_1() {
-	std::cout << "GMRES with amg right preconditioner..." << std::flush;
+// Solves a 25-unknown Laplacian with an ILUT preconditioner applied on the given side.
+void check_gmres_ilut(precondSide side, const char* side_name) {
+	std::cout << "GMRES with ILUT " << side_name << " preconditioner..." << std::flush;
 	csr::CSRMatrix<double> A = create_laplacian(5);
+	A.sortRows();  // ilut requires sorted rows.
 	const int N = A.m_rows;
 
 	std::vector<double> x_exact(N, 1.0);
-	std::vector<double> rhs(N); 
+	std::vector<double> rhs(N);
 	spmv(1.0, A, x_exact, 0.0, rhs);
 	std::vector<double> x(N, 0.0);
 
 	GMRES<double>::params prm;
-	prm.pside = precondSide::right;
+	prm.pside = side;
 	GMRES<double> solver(N, prm);
-	amg<double, ruge_stuben, damped_jacobi>::params amg_prm;
-	amg_prm.coarse_enough = 2;
-	amg_prm.coarsening.eps_strong = 0.0f;
-	amg_prm.npre = 1;
-	amg_prm.npost = 1;
-	amg<double, ruge_stuben, damped_jacobi> P(A, amg_prm);
+	ilut<double>::params ilut_prm;
+	ilut_prm.fill_factor = 1;
+	ilut_prm.droptol = 1e-1;
+	ilut<double> P(A, ilut_prm);
 	auto [iters, error] = solver.solve(A, P, rhs, x);
 
 	std::cout << "Iterations: " << iters << ", Relative Error: " << error << "..." << std::flush;
 	assertEquals(x_exact, x, "GMRES solution incorrect!");
 	std::cout << "OK" << std::endl;
 }
+
+// Right preconditioning monitors the true residual b - A x.
+void test_gmres_ilut_right() { check_gmres_ilut(precondSide::right, "right"); }
 
 // Left preconditioning monitors the preconditioned residual.
-void test_gmres_amg_precond_2() {
-	std::cout << "GMRES with amg left preconditioner..." << std::flush;
-	csr::CSRMatrix<double> A = create_laplacian(5);
-	const int N = A.m_rows;
+void test_gmres_ilut_left() { check_gmres_ilut(precondSide::left, "left"); }
 
-	std::vector<double> x_exact(N, 1.0);
-	std::vector<double> rhs(N); 
-	spmv(1.0, A, x_exact, 0.0, rhs);
-	std::vector<double> x(N, 0.0);
-
-	GMRES<double>::params prm;
-	prm.pside = precondSide::left;
-	GMRES<double> solver(N, prm);
-	amg<double, ruge_stuben, damped_jacobi>::params amg_prm;
-	amg_prm.coarse_enough = 2;
-	amg_prm.coarsening.eps_strong = 0.0f;
-	amg_prm.npre = 1;
-	amg_prm.npost = 1;
-	amg<double, ruge_stuben, damped_jacobi> P(A, amg_prm);
-	auto [iters, error] = solver.solve(A, P, rhs, x);
-
-	std::cout << "Iterations: " << iters << ", Relative Error: " << error << "..." << std::flush;
-	assertEquals(x_exact, x, "GMRES solution incorrect!");
-	std::cout << "OK" << std::endl;
-}
 // Force several restart cycles and verify the known solution.
 void test_gmres_restart() {
 	std::cout << "GMRES restarts and still converges..." << std::flush;

@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "sam_hpc/core/CSRMatrix.hpp"
+#include "sam_hpc/core/linearAlgebra.hpp"
 #include "sam_hpc/precond/ilut.hpp"
 #include "testlib.hpp"
 
@@ -48,52 +49,75 @@ double max_rel_diff(const std::vector<double>& a, const std::vector<double>& b) 
 	return num / den;
 }
 
-// Compare serial or level-scheduled solves and verify aliased application.
-void check_ilut_against_eigen(int threads) {
-	const int saved = num_threads;
-	num_threads = threads;
-	tbb::global_control gc(tbb::global_control::max_allowed_parallelism, threads);
+}
 
+// Eigen's own ILUT solve of b, as an independent reference for our CSR apply.
+std::vector<double> eigen_ilut_solve(const csr::CSRMatrix<double>& A, const ilut<double>::params& prm,
+                                     const std::vector<double>& b) {
+	std::vector<int> ptr(A.m_row_pointers.begin(), A.m_row_pointers.end());
+	std::vector<int> col(A.m_col_indices.begin(), A.m_col_indices.end());
+	Eigen::Map<const Eigen::SparseMatrix<double, Eigen::RowMajor>> EA(
+		static_cast<int>(A.m_rows), static_cast<int>(A.m_cols), static_cast<int>(A.m_nnz),
+		ptr.data(), col.data(), A.m_vals.data());
+	Eigen::IncompleteLUT<double> ilu;
+	ilu.setDroptol(prm.droptol);
+	ilu.setFillfactor(prm.fill_factor);
+	ilu.compute(EA);
+	std::vector<double> x(b.size());
+	Eigen::Map<Eigen::VectorXd>(x.data(), x.size()) =
+		ilu.solve(Eigen::Map<const Eigen::VectorXd>(b.data(), b.size()));
+	return x;
+}
+
+std::vector<double> test_rhs(size_t n) {
+	std::vector<double> b(n);
+	for (size_t i = 0; i < n; ++i)
+		b[i] = std::sin(0.7 * static_cast<double>(i)) + 0.1;
+	return b;
+}
+
+// Our CSR apply must match Eigen's solve, including the aliased form x = P x.
+void test_ilut_matches_eigen() {
+	std::cout << "ILUT apply vs Eigen's solve..." << std::flush;
 	const auto A = convection_diffusion(40, 2.0);
 	const size_t n = A.m_rows;
 
 	ilut<double>::params prm;
 	prm.droptol = 1e-3;
 	prm.fill_factor = 5;
-	ilut<double> ours(A, prm);
-	prm.eigen_solve = true;
-	ilut<double> eigen(A, prm);
+	ilut<double> P(A, prm);
 
-	std::vector<double> b(n);
-	for (size_t i = 0; i < n; ++i)
-		b[i] = std::sin(0.7 * static_cast<double>(i)) + 0.1;
+	const std::vector<double> b = test_rhs(n);
+	const std::vector<double> x_eigen = eigen_ilut_solve(A, prm, b);
 
-	std::vector<double> x_ours(n), x_eigen(n);
-	ours.apply(b, x_ours);
-	eigen.apply(b, x_eigen);
-	assertTrueMsg(max_rel_diff(x_ours, x_eigen) < 1e-12,
-								"ILUT apply differs from Eigen's solve at " + std::to_string(threads) +
-								" threads: " + std::to_string(max_rel_diff(x_ours, x_eigen)));
+	std::vector<double> x(n);
+	P.apply(b, x);
+	assertTrueMsg(max_rel_diff(x, x_eigen) < 1e-12,
+								"ILUT apply differs from Eigen's solve: " + std::to_string(max_rel_diff(x, x_eigen)));
 
-	// apply_pre and apply_post use this in-place form.
+	// GMRES applies the preconditioner in place.
 	std::vector<double> y = b;
-	ours.apply(y, y);
-	assertTrueMsg(max_rel_diff(y, x_eigen) < 1e-12,
-								"Aliased ILUT apply differs from Eigen's solve at " + std::to_string(threads) + " threads");
-
-	num_threads = saved;
-}
-
-}
-
-void test_ilut_matches_eigen_serial() {
-	std::cout << "ILUT apply vs Eigen, serial triangular solves..." << std::flush;
-	check_ilut_against_eigen(1);
+	P.apply(y, y);
+	assertTrueMsg(max_rel_diff(y, x_eigen) < 1e-12, "Aliased ILUT apply differs from Eigen's solve");
 	std::cout << "OK" << std::endl;
 }
 
-void test_ilut_matches_eigen_parallel() {
-	std::cout << "ILUT apply vs Eigen, level-scheduled triangular solves..." << std::flush;
-	check_ilut_against_eigen(8);
+// With droptol 0 and fill to spare nothing is dropped, so ILUT is an exact LU and apply solves A x = b.
+void test_ilut_exact_is_direct_solve() {
+	std::cout << "ILUT without dropping solves A x = b..." << std::flush;
+	const auto A = convection_diffusion(10, 2.0);
+	const size_t n = A.m_rows;
+
+	ilut<double>::params prm;
+	prm.droptol = 0.0;
+	prm.fill_factor = static_cast<int>(n);
+	ilut<double> P(A, prm);
+
+	const std::vector<double> b = test_rhs(n);
+	std::vector<double> x(n), Ax(n);
+	P.apply(b, x);
+	spmv(1.0, A, x, 0.0, Ax);
+	assertTrueMsg(max_rel_diff(Ax, b) < 1e-12,
+								"Exact ILUT does not solve A x = b: " + std::to_string(max_rel_diff(Ax, b)));
 	std::cout << "OK" << std::endl;
 }

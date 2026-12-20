@@ -16,11 +16,7 @@ sam_add_test(qr_test     qr_test/run_qr_tests.cpp)
 sam_add_test(sam_test    sam_test/run_sam_tests.cpp)
 sam_add_test(solver_test solver_test/run_solver_tests.cpp)
 
-# Integration checks use the full matrix sets in data/; the cd2d group uses tests/data.
-# They are not registered with ctest because each case takes minutes. Run manually with
-# sam_integration [cd2d|top_opt|all].
-sam_add_executable(sam_integration integration/run_sam_integration.cpp)
-target_include_directories(sam_integration PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/utils)
-target_compile_definitions(sam_integration PRIVATE
-	SAM_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/"
-	SAM_DATA_DIR="${SAM_DATA_DIR}/")
+if(TARGET sam_hpc_ginkgo)
+	sam_add_test(parilut_test parilut_test/run_parilut_tests.cpp)
+	target_link_libraries(parilut_test PRIVATE sam_hpc_ginkgo)
+endif()

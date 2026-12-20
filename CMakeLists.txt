@@ -30,11 +30,27 @@ option(ENABLE_TESTS "Enable tests" ON)
 find_package(TBB REQUIRED)
 find_package(Threads REQUIRED)
 find_package(Eigen3 REQUIRED)
+# Optional, for ParILUT.
+find_package(Ginkgo 1.8 QUIET HINTS "$ENV{HOME}/opt/ginkgo")
 
 # The whole library is header-only
 add_library(sam_hpc INTERFACE)
 target_include_directories(sam_hpc INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(sam_hpc INTERFACE TBB::tbb Threads::Threads Eigen3::Eigen)
+
+# Targets that include precond/parilut.hpp link sam_hpc_ginkgo as well.
+if(Ginkgo_FOUND)
+  if(NOT GINKGO_BUILD_OMP)
+    message(FATAL_ERROR "Ginkgo at ${Ginkgo_DIR} has no OpenMP backend; rebuild it with "
+                        "-DGINKGO_BUILD_OMP=ON.")
+  endif()
+  find_package(OpenMP REQUIRED COMPONENTS CXX)
+  add_library(sam_hpc_ginkgo INTERFACE)
+  target_link_libraries(sam_hpc_ginkgo INTERFACE sam_hpc Ginkgo::ginkgo OpenMP::OpenMP_CXX)
+  message(STATUS "Ginkgo ${Ginkgo_VERSION}: ParILUT enabled (${Ginkgo_DIR})")
+else()
+  message(STATUS "Ginkgo not found: ParILUT and parilut_test are disabled")
+endif()
 
 # Dataset directory
 set(SAM_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data" CACHE PATH "Directory holding the matrix sets")

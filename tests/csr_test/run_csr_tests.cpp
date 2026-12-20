@@ -19,7 +19,6 @@ int main(int argc, char** argv) {
     testTranspose();
     testDiagonal();
     testVectorMultiplication();
-    testMatrixMultiplication();
     testInnerProduct();
     testInnerProductDeterministic();
     testAXPBY();

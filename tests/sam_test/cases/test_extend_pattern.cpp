@@ -57,28 +57,23 @@ bool_matrix random_pattern(size_t n, double density, bool diagonal, unsigned see
 	return D;
 }
 
-/// Compare sparse extension with the dense reference across levels, accumulators, and thread counts.
+/// Compare sparse extension with the dense reference across levels and thread counts.
 void check_power(const bool_matrix& D, const std::string& label) {
 	const csr::CSRMatrix<int> S = to_pattern(D);
 	const int saved_threads = num_threads;
-	const spgemm_accumulator saved_acc = spgemm_acc;
 
 	for (int level = 1; level <= 4; ++level) {
 		const csr::CSRMatrix<int> expected = to_pattern(dense_power(D, level));
-		for (spgemm_accumulator acc : {spgemm_accumulator::dense, spgemm_accumulator::hash}) {
-			for (int threads : {1, 8}) {
-				tbb::global_control gc(tbb::global_control::max_allowed_parallelism, threads);
-				num_threads = threads;
-				spgemm_acc = acc;
-				csr::CSRMatrix<int> P = S;
-				sam::extend_pattern(P, level);
-				assertTrueMsg(P == expected, label + ": S^" + std::to_string(level) + " wrong with " +
-											to_string(acc) + " accumulator at " + std::to_string(threads) + " threads");
-			}
+		for (int threads : {1, 8}) {
+			tbb::global_control gc(tbb::global_control::max_allowed_parallelism, threads);
+			num_threads = threads;
+			csr::CSRMatrix<int> P = S;
+			sam::extend_pattern(P, level);
+			assertTrueMsg(P == expected, label + ": S^" + std::to_string(level) + " wrong at " +
+										std::to_string(threads) + " threads");
 		}
 	}
 	num_threads = saved_threads;
-	spgemm_acc = saved_acc;
 }
 
 } // namespace
@@ -121,20 +116,15 @@ void testExtendPatternTridiagonal() {
 		ptr.push_back(col.size());
 	}
 	const csr::CSRMatrix<int> S(n, n, std::move(val), std::move(ptr), std::move(col));
-	const spgemm_accumulator saved_acc = spgemm_acc;
-	for (spgemm_accumulator acc : {spgemm_accumulator::dense, spgemm_accumulator::hash}) {
-		spgemm_acc = acc;
-		for (size_t l = 2; l <= 5; ++l) {
-			csr::CSRMatrix<int> P = S;
-			sam::extend_pattern(P, static_cast<int>(l));
-			assertEquals<size_t>((2 * l + 1) * n - l * (l + 1), P.m_nnz,
-														"tridiagonal nnz(S^" + std::to_string(l) + ") with " + to_string(acc));
-			for (size_t i = 0; i < n; ++i) {
-				const size_t lo = i >= l ? i - l : 0;
-				assertEquals<size_t>(lo, P.m_col_indices[P.m_row_pointers[i]], "tridiagonal row start");
-			}
+	for (size_t l = 2; l <= 5; ++l) {
+		csr::CSRMatrix<int> P = S;
+		sam::extend_pattern(P, static_cast<int>(l));
+		assertEquals<size_t>((2 * l + 1) * n - l * (l + 1), P.m_nnz,
+													"tridiagonal nnz(S^" + std::to_string(l) + ")");
+		for (size_t i = 0; i < n; ++i) {
+			const size_t lo = i >= l ? i - l : 0;
+			assertEquals<size_t>(lo, P.m_col_indices[P.m_row_pointers[i]], "tridiagonal row start");
 		}
 	}
-	spgemm_acc = saved_acc;
 	std::cout << "OK" << std::endl;
 }

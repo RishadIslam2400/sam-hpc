@@ -1,7 +1,6 @@
 #pragma once
 
 #include "sam_hpc/core/CSRMatrix.hpp"
-#include "sam_hpc/core/read_mat.hpp"
 #include "sam_hpc/sam/sparsityPattern.hpp"
 #include "sam_hpc/util/config.hpp"
 
@@ -15,87 +14,93 @@
 
 namespace bench {
 
-/// Splits a comma-separated list, skipping empty items.
-inline std::vector<std::string> split_list(const std::string &s, char sep = ',') {
-  std::vector<std::string> out;
-  std::stringstream ss(s);
-  for (std::string item; std::getline(ss, item, sep);)
-    if (!item.empty())
-      out.push_back(item);
-  return out;
+/// Parses the -u option: "source" builds patterns from the source A_k, "union" from the
+/// union of A_k and A_0. Exits on any other value.
+inline patternMatrix parse_pattern_matrix(const std::string &name) {
+  if (name == "source")
+    return patternMatrix::source;
+  if (name == "union")
+    return patternMatrix::union_max;
+  std::cerr << "error: unknown pattern variant '" << name << "'. Valid: source | union" << std::endl;
+  std::exit(2);
 }
 
-/// Parses a number or exits.
-inline double parse_number(const std::string &s, const char *what) {
-  char *end = nullptr;
-  const double v = std::strtod(s.c_str(), &end);
-  if (s.empty() || *end != '\0') {
-    std::cerr << "error: " << what << " value '" << s << "' is not a number" << std::endl;
+/// Splits `text` at each `separator`, skipping empty items. Items are not trimmed.
+inline std::vector<std::string> split_list(const std::string &text, char separator = ',') {
+  std::vector<std::string> items;
+  std::stringstream stream(text);
+  for (std::string item; std::getline(stream, item, separator);)
+    if (!item.empty())
+      items.push_back(item);
+  return items;
+}
+
+/// Parses `text` as a number, or exits if any of it is not part of the number.
+///
+/// @param option  Option name used in the error message, such as "--global".
+inline double parse_number(const std::string &text, const char *option) {
+  char *parse_end = nullptr;
+  const double value = std::strtod(text.c_str(), &parse_end);
+  if (text.empty() || *parse_end != '\0') {
+    std::cerr << "error: " << option << " value '" << text << "' is not a number" << std::endl;
     std::exit(2);
   }
-  return v;
+  return value;
 }
 
-/// Shortest decimal form of a parameter.
-inline std::string fmt(double v) {
-  std::ostringstream os;
-  os << v;
-  return os.str();
+/// Formats a parameter for a pattern label, with the default stream format: up to six
+/// significant digits and no trailing zeros, such as 0.05 or 1e-07.
+inline std::string fmt(double value) {
+  std::ostringstream stream;
+  stream << value;
+  return stream.str();
 }
 
-/// The structure of a matrix as a pattern.
+/// Returns the structure of `matrix` as a pattern, with all values set to 1.
 template <typename T>
-csr::CSRMatrix<int> structure_of(const csr::CSRMatrix<T> &m) {
-  csr::CSRMatrix<int> p;
-  p.m_rows = m.m_rows;
-  p.m_cols = m.m_cols;
-  p.m_nnz = m.m_nnz;
-  p.m_row_pointers = m.m_row_pointers;
-  p.m_col_indices = m.m_col_indices;
-  p.m_vals.assign(m.m_nnz, 1);
-  return p;
+csr::CSRMatrix<int> structure_of(const csr::CSRMatrix<T> &matrix) {
+  csr::CSRMatrix<int> structure;
+  structure.m_rows = matrix.m_rows;
+  structure.m_cols = matrix.m_cols;
+  structure.m_nnz = matrix.m_nnz;
+  structure.m_row_pointers = matrix.m_row_pointers;
+  structure.m_col_indices = matrix.m_col_indices;
+  structure.m_vals.assign(matrix.m_nnz, 1);
+  return structure;
 }
 
-/// Everything the pattern families need, parsed once from the configuration.
+/// The pattern families to run and their parameters, parsed once from the configuration.
 struct pattern_set {
-  std::string families;
-  std::vector<double> global, column;
-  std::vector<size_t> fixed;
-  std::vector<std::pair<double, double>> combined;
+  std::string families;          ///< Selected families, as given in cfg.patterns.
+  std::vector<double> global;    ///< Thresholds for GlobalThresholdPattern, from --global.
+  std::vector<double> column;    ///< tau values for ColumnThresholdPattern, from --column.
+  std::vector<size_t> fixed;     ///< Entries per row for FixedNNZPattern, from --fixed.
+  /// Named stencils from -o, as {name, offsets}.
   std::vector<std::pair<std::string, std::vector<long>>> stencils;
-  std::vector<std::pair<std::string, csr::CSRMatrix<int>>> explicit_patterns;
-  int level = 2;
+  int level = 2;                 ///< Extension level, from --level. Checked here only.
 
+  /// Parses the lists in `cfg`, and exits on a malformed value or a level below 1.
+  ///
+  /// -o holds stencils separated by ';', each written as name=offset,offset,... or just
+  /// offset,offset,... in which case it is named "stencil[N]" for N offsets.
   explicit pattern_set(const config_t &cfg) : families(cfg.patterns), level(cfg.level) {
-    for (const auto &v : split_list(cfg.global_list))
-      global.push_back(parse_number(v, "--global"));
-    for (const auto &v : split_list(cfg.column_list))
-      column.push_back(parse_number(v, "--column"));
-    for (const auto &v : split_list(cfg.fixed_list))
-      fixed.push_back(static_cast<size_t>(parse_number(v, "--fixed")));
-    for (const auto &v : split_list(cfg.combined_list)) {
-      const auto gt = split_list(v, ':');
-      if (gt.size() != 2) {
-        std::cerr << "error: --combined item '" << v << "' is not global:tau" << std::endl;
-        std::exit(2);
-      }
-      combined.emplace_back(parse_number(gt[0], "--combined"), parse_number(gt[1], "--combined"));
-    }
+    for (const auto &value_text : split_list(cfg.global_list))
+      global.push_back(parse_number(value_text, "--global"));
+    for (const auto &value_text : split_list(cfg.column_list))
+      column.push_back(parse_number(value_text, "--column"));
+    for (const auto &value_text : split_list(cfg.fixed_list))
+      fixed.push_back(static_cast<size_t>(parse_number(value_text, "--fixed")));
     for (const auto &item : split_list(cfg.offsets, ';')) {
-      const auto eq = item.find('=');
-      const std::vector<long> d = parse_offsets(eq == std::string::npos ? item : item.substr(eq + 1));
-      std::string name = eq == std::string::npos ? "stencil[" + std::to_string(d.size()) + "]"
-                                                 : item.substr(0, eq);
-      if (name.empty() || d.empty()) {
+      const auto equals_pos = item.find('=');
+      const bool has_name = equals_pos != std::string::npos;
+      const std::vector<long> offsets = parse_offsets(has_name ? item.substr(equals_pos + 1) : item);
+      std::string name = has_name ? item.substr(0, equals_pos)
+                                  : "stencil[" + std::to_string(offsets.size()) + "]";
+      if (name.empty() || offsets.empty()) {
         std::cerr << "error: -o item '" << item << "' is not [name=]offset,offset,..." << std::endl;
         std::exit(2);
       }
-      stencils.emplace_back(std::move(name), d);
-    }
-    for (const auto &file : split_list(cfg.pattern_file)) {
-      const auto m = read_mat<double>(file.c_str());
-      std::string base = file.substr(file.find_last_of('/') + 1);
-      explicit_patterns.emplace_back("explicit " + base, structure_of(m));
+      stencils.emplace_back(std::move(name), offsets);
     }
     if (level < 1) {
       std::cerr << "error: --level must be >= 1" << std::endl;
@@ -103,36 +108,39 @@ struct pattern_set {
     }
   }
 
+  /// Whether `family` is among the selected families.
   bool selects(const char *family) const { return list_selects(families, family); }
 };
 
-/// Calls f(label, params) for every selected pattern.
+/// Calls visit(label, params) once for every selected pattern, where `params` is one of
+/// the pattern types of sparsityPattern.hpp.
+///
+/// Families always run in this order, whatever their order in the configuration:
+/// target, simple, global, column, fixed, stencil. Within a family, values run in the
+/// order given.
+///
+/// @param target_structure  Pattern of A_0 for the "target" family, or null to skip it.
+///                          Must stay alive while the patterns are built.
 template <typename F>
-void for_each_pattern(const pattern_set &ps, const csr::CSRMatrix<int> *target_structure, F &&f) {
-  if (ps.selects("target") && target_structure)
-    f(std::string("S(A_0)"), ExplicitPattern{target_structure});
-  if (ps.selects("simple"))
-    f(std::string("S(A_k)"), SimplePattern{});
-  if (ps.selects("global"))
-    for (double g : ps.global)
-      f("global " + fmt(g), GlobalThresholdPattern{g});
-  if (ps.selects("column"))
-    for (double t : ps.column)
-      f("column " + fmt(t), ColumnThresholdPattern{t});
-  if (ps.selects("fixed"))
-    for (size_t l : ps.fixed)
-      f("fixed " + std::to_string(l), FixedNNZPattern{l});
-  if (ps.selects("combined"))
-    for (const auto &[g, t] : ps.combined)
-      f("combined " + fmt(g) + ":" + fmt(t), combinedThresholdPattern{g, t});
+void for_each_pattern(const pattern_set &patterns, const csr::CSRMatrix<int> *target_structure, F &&visit) {
+  if (patterns.selects("target") && target_structure)
+    visit(std::string("S(A_0)"), ExplicitPattern{target_structure});
+  if (patterns.selects("simple"))
+    visit(std::string("S(A_k)"), SimplePattern{});
+  if (patterns.selects("global"))
+    for (double threshold : patterns.global)
+      visit("global " + fmt(threshold), GlobalThresholdPattern{threshold});
+  if (patterns.selects("column"))
+    for (double tau : patterns.column)
+      visit("column " + fmt(tau), ColumnThresholdPattern{tau});
+  if (patterns.selects("fixed"))
+    for (size_t max_row_nnz : patterns.fixed)
+      visit("fixed " + std::to_string(max_row_nnz), FixedNNZPattern{max_row_nnz});
   // Mesh stencils are restricted to the source's structure, so offsets that wrap past a mesh
   // boundary onto a non-neighbour are dropped (Carr et al.'s boundary adjustment).
-  if (ps.selects("stencil"))
-    for (const auto &[name, d] : ps.stencils)
-      f(name, StencilPattern{d, true});
-  if (ps.selects("explicit"))
-    for (const auto &[name, p] : ps.explicit_patterns)
-      f(name, ExplicitPattern{&p});
+  if (patterns.selects("stencil"))
+    for (const auto &[name, offsets] : patterns.stencils)
+      visit(name, StencilPattern{offsets, true});
 }
 
 } // namespace bench

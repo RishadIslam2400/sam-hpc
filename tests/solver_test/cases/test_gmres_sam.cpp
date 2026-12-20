@@ -1,7 +1,5 @@
 #include "sam_hpc/krylov/gmres.hpp"
-#include "sam_hpc/precond/amg.hpp"
-#include "sam_hpc/precond/damped_jacobi.hpp"
-#include "sam_hpc/precond/coarsening/ruge_stuben.hpp"
+#include "sam_hpc/precond/ilut.hpp"
 #include "sam_hpc/sam/sam.hpp"
 #include "sam_hpc/sam/sparsityPattern.hpp"
 #include "helpers.hpp"
@@ -25,6 +23,15 @@ double sam_true_rel_residual(const csr::CSRMatrix<double>& A, const std::vector<
 		den += b[i] * b[i];
 	}
 	return std::sqrt(num) / std::sqrt(den);
+}
+
+// P_0 for the fixture: a weak ILUT of the target, so the solves take several iterations
+// and the restart test does restart.
+ilut<double> target_precond(const csr::CSRMatrix<double>& target) {
+	ilut<double>::params prm;
+	prm.fill_factor = 1;
+	prm.droptol = 1e-1;
+	return ilut<double>(target, prm);
 }
 
 // Build a nonsymmetric source, shifted target, and selected map.
@@ -67,7 +74,7 @@ void test_gmres_sam_solves_the_original_system(precondSide side, const char* sid
 	std::vector<double> b(N);
 	spmv(1.0, source, x_exact, 0.0, b);
 
-	amg<double, ruge_stuben, damped_jacobi> P0(target);
+	const ilut<double> P0 = target_precond(target);
 
 	GMRES<double>::params prm;
 	prm.pside = side;
@@ -123,7 +130,7 @@ void test_gmres_sam_both_sides_agree() {
 	std::vector<double> b(N);
 	spmv(1.0, source, x_exact, 0.0, b);
 
-	amg<double, ruge_stuben, damped_jacobi> P0(target);
+	const ilut<double> P0 = target_precond(target);
 	GMRES<double>::params prm;
 	prm.pside = precondSide::right;
 	prm.tol = 1e-12;
@@ -148,7 +155,7 @@ void test_gmres_sam_zero_rhs() {
 	sam_gmres_fixture(source, target, map);
 	const int N = source.m_rows;
 
-	amg<double, ruge_stuben, damped_jacobi> P0(target);
+	const ilut<double> P0 = target_precond(target);
 	GMRES<double> solver(N);
 	std::vector<double> b(N, 0.0);
 	std::vector<double> x(N, 0.0);
@@ -171,7 +178,7 @@ void test_gmres_sam_restart() {
 		std::vector<double> b(N);
 		spmv(1.0, source, x_exact, 0.0, b);
 
-		amg<double, ruge_stuben, damped_jacobi> P0(target);
+		const ilut<double> P0 = target_precond(target);
 
 		GMRES<double>::params prm;
 		prm.pside = precondSide::right;
@@ -199,7 +206,7 @@ void test_gmres_sam_ns_search_zero_rhs() {
 	csr::CSRMatrix<double> source, target, map;
 	sam_gmres_fixture(source, target, map);
 	const int N = source.m_rows;
-	amg<double, ruge_stuben, damped_jacobi> P0(target);
+	const ilut<double> P0 = target_precond(target);
 	const std::vector<double> b(N, 0.0);
 
 	for (int overload = 0; overload < 3; ++overload) {
