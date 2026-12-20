@@ -84,7 +84,7 @@ inline void report_pinning(int threads) {
     std::printf(", memory policy: %s", pin);
   } else {
     std::printf(", NO memory policy - run under `numactl --interleave=all` "
-                "(scripts/run_benchmark.sh) for a scaling curve that means anything");
+                "(scripts/run_experiments.sh) for a scaling curve that means anything");
   }
 #endif
   std::printf("\n");

@@ -50,7 +50,7 @@ template <typename T>
   requires std::is_arithmetic_v<T>
 class CSRMatrix {
 public:
-  // Member variables are exposed for optimizing the matrix matrix multiplication
+  // Members are public so the kernels can work on the raw arrays.
   size_t m_rows, m_cols, m_nnz;
   csr::vec<T> m_vals;
   csr::vec<csr::offset_t> m_row_pointers;
@@ -118,7 +118,7 @@ public:
     construct(vals, row_pointers, col_indices);
   }
 
-  /// Constructor csr matrix arrys from raw array pointers.
+  /// Constructs a CSR matrix from raw array pointers.
   CSRMatrix(const size_t m, const size_t n, const T *vals, const size_t *row_pointers,
             const size_t *col_indices) : m_rows(m), m_cols(n)
   {
@@ -131,7 +131,7 @@ public:
     m_vals.assign(vals, vals + m_nnz);
   }
 
-  /// Constructor csr matrix arrys from raw array pointers and explicit nnz value.
+  /// Constructs a CSR matrix from raw array pointers and an explicit nnz value.
   CSRMatrix(const size_t m, const size_t n, const size_t nnz, const T *vals,
             const size_t *row_pointers, const size_t *col_indices)
     : m_rows(m), m_cols(n), m_nnz(nnz)
@@ -168,7 +168,7 @@ public:
           }
         }
 
-        // All row width are added independtly in each slot
+        // Each row width is written to its own slot
         m_row_pointers[i + 1] = row_width;
       }
     });
@@ -358,8 +358,8 @@ public:
     return T(0);
   }
 
-  /// Sets a value to a given row-coulmn index. If there exists a non-zero entry in that
-  /// index the value is updated. Otherwise, a new non zero entry is added to the 
+  /// Sets a value at a given row-column index. If there exists a non-zero entry in that
+  /// index the value is updated. Otherwise, a new non zero entry is added to the
   /// csr matrix and the arrays are updated accordingly.
   CSRMatrix<T> &set(T val, size_t row, size_t col) {
     assert((row < m_rows) && "Row index out of bounds.");
@@ -539,7 +539,7 @@ private:
   /// Insert a new non zero entry in a given index. index indicates the exact location in
   /// the col_indices array to insert the new entry.
   void insert(size_t index, size_t row, size_t col, T val) {
-    // Insert in the speficied index and shift every entry to the right afterwards.
+    // Insert in the specified index and shift every entry to the right afterwards.
     m_vals.insert(m_vals.begin() + index, val);
     m_col_indices.insert(m_col_indices.begin() + index, col);
     m_nnz += 1;
@@ -555,7 +555,7 @@ private:
   void remove(size_t index, size_t row) {
     assert((!isEmpty()) && "Cannot remove from an empty matrix.");
 
-    // Remove from the speficied index and shift every entry to the left afterwards.
+    // Remove from the specified index and shift every entry to the left afterwards.
     m_vals.erase(m_vals.begin() + index);
     m_col_indices.erase(m_col_indices.begin() + index);
     m_nnz -= 1;
@@ -599,7 +599,7 @@ CSRMatrix<T> transpose(const CSRMatrix<T>& A) {
   // Create the row pointers array for the transposed matrix.
   transposedMatrix.scanRowSize();
 
-  // Scatter the column indices and values from the orginal matrix to the transposed matrix.
+  // Scatter the column indices and values from the original matrix to the transposed matrix.
   // Head moves forward in each individual row for each new entry. By the time the operation
   // ends the each row's starting point indicates the starting index of the next row.
   for (size_t i = 0; i < original_rows; ++i) {

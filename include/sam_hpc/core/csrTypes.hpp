@@ -21,7 +21,7 @@ using offset_t = std::size_t;
 /// Largest column index representable in index_t.
 inline constexpr offset_t max_index = std::numeric_limits<index_t>::max();
 
-/// Custom allocator for CSR matrix vectors that are uninitialied on resize(n).
+/// Custom allocator for CSR matrix vectors that are uninitialized on resize(n).
 template <typename T>
 struct default_init_allocator {
   using value_type = T;
@@ -90,7 +90,7 @@ template <typename T, typename A1, typename U, typename A2>
 bool operator==(const std::vector<T, A1>& a, const std::vector<U, A2>& b) {
   if (a.size() != b.size())
     return false;
-  // Compare every elemnt in terms of common type
+  // Compare every element in terms of common type
   using wide = std::common_type_t<T, U>;
   for (std::size_t i = 0; i < a.size(); ++i) {
     if (static_cast<wide>(a[i]) != static_cast<wide>(b[i]))

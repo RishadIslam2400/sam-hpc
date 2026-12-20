@@ -1,121 +1,55 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
-#include <limits>
+#include <utility>
 #include <vector>
 
 #include "sam_hpc/core/CSRMatrix.hpp"
 #include "sam_hpc/util/parallel.hpp"
 
-// TODO: The diagonal is always present so the walk strategy can be excluded
-// TODO: Dense index set is good enough. Remove hash index set from the code.
-
 namespace sam {
 
 namespace detail {
 
-/// Set of column indices in [0, ncols) with one generation stamp per column. An index is
-/// present when its stamp equals `cur`; advancing `cur` empties the set in O(1).
+/// Set of column indices in [0, ncols). Column `c` is in the set exactly when `marker[c] == cur`.
 struct dense_index_set {
-  std::vector<uint32_t> marker;
-  uint32_t cur = 0;
+  std::vector<uint32_t> marker;       // Value of `cur` when each column was last inserted.
+  uint32_t cur = 0;                   // Marker value of the current set.
   std::vector<csr::index_t> members;
 
   explicit dense_index_set(size_t ncols = 0) : marker(ncols, 0) {}
 
-  /// Clears the set in constant time by advancing its generation.
-  void reset(size_t /*bound*/ = 0) {
+  /// Clears the set by advancing the counter instead of clearing `marker`.
+  void reset() {
     members.clear();
+
+    // When the 32-bit counter wraps around, old markers could match again, so clear them.
     if (__glibc_unlikely(++cur == 0)) {
       std::fill(marker.begin(), marker.end(), 0u);
       cur = 1;
     }
   }
 
-  /// Inserts a column index and reports whether it was not already present.
+  /// Inserts a column index. Returns false if it was already present.
   bool insert(csr::index_t c) {
     if (marker[c] == cur)
       return false;
+
     marker[c] = cur;
     members.push_back(c);
     return true;
   }
 };
 
-/// Set of column indices backed by an open-addressing table with linear probing.
-struct hash_index_set {
-  static constexpr csr::index_t empty = std::numeric_limits<csr::index_t>::max();
-
-  std::vector<csr::index_t> table;
-  std::vector<uint32_t> used;
-  std::vector<csr::index_t> members;
-  uint32_t size = 0, mask = 0, shift = 32;
-
-  explicit hash_index_set(size_t /*ncols*/ = 0) {}
-
-  /// Clears the occupied slots and sizes the table for the expected number of members.
-  void reset(size_t bound) {
-    for (uint32_t s : used)
-      table[s] = empty;
-    used.clear();
-    members.clear();
-    resize_table(bound);
-  }
-
-  /// Inserts a column index and reports whether it was not already present.
-  bool insert(csr::index_t c) {
-    uint32_t h = slot_of(c);
-    while (table[h] != empty) {
-      if (table[h] == c)
-        return false;
-      h = (h + 1) & mask;
-    }
-    table[h] = c;
-    used.push_back(h);
-    members.push_back(c);
-    if (2 * members.size() > size)
-      grow();
-    return true;
-  }
-
- private:
-  uint32_t slot_of(csr::index_t c) const {
-    return static_cast<uint32_t>((static_cast<uint64_t>(c) * 2654435769u) & 0xffffffffu) >> shift;
-  }
-
-  void resize_table(size_t bound) {
-    uint32_t bits = 1;
-    while ((size_t(1) << bits) < 2 * std::max<size_t>(bound, 1))
-      ++bits;
-    size = uint32_t(1) << bits;
-    mask = size - 1;
-    shift = 32 - bits;
-    if (table.size() < size)
-      table.resize(size, empty);
-  }
-
-  /// Doubles the table and rehashes the existing members.
-  void grow() {
-    for (uint32_t s : used)
-      table[s] = empty;
-    used.clear();
-    resize_table(members.size());
-    for (const csr::index_t c : members) {
-      uint32_t h = slot_of(c);
-      while (table[h] != empty)
-        h = (h + 1) & mask;
-      table[h] = c;
-      used.push_back(h);
-    }
-  }
-};
-
 } // namespace detail
 
-/// Union of two sorted, duplicate-free index rows, as one step of a two-way merge.
-/// With needOut = true the union is written to `result`; 
-/// with needOut = false nothing is written and only the width is computed.
+/// Union of two sorted, duplicate-free index rows.
+/// With needOut = true the union is written to `result`.
+/// With needOut = false nothing is written and only the width is computed.
+///
+/// @return `result` advanced by the size of the union.
 template <bool needOut>
 csr::index_t* mergeRows(const csr::index_t* row1, const csr::index_t* row1_end,
                         const csr::index_t* row2, const csr::index_t* row2_end,
@@ -142,6 +76,7 @@ csr::index_t* mergeRows(const csr::index_t* row1, const csr::index_t* row1_end,
     ++result;
   }
 
+  // At most one row has entries left.
   if constexpr (needOut) {
     if (row1 < row1_end) {
       return std::copy(row1, row1_end, result);
@@ -182,139 +117,171 @@ inline size_t mergeRowsCount(const csr::index_t* row1, const csr::index_t* row1_
 /// Whether every row of the square pattern S stores its diagonal entry.
 inline bool has_full_diagonal(const csr::CSRMatrix<int>& S) {
   return tbb::parallel_reduce(tbb::blocked_range<size_t>(0, S.m_rows), true,
-    [&](const tbb::blocked_range<size_t>& r, bool ok) {
-      for (size_t i = r.begin(); ok && i < r.end(); ++i) {
-        const auto* b = S.m_col_indices.data() + S.m_row_pointers[i];
-        const auto* e = S.m_col_indices.data() + S.m_row_pointers[i + 1];
-        ok = std::find(b, e, static_cast<csr::index_t>(i)) != e;
+    [&](const tbb::blocked_range<size_t>& range, bool all_present) {
+      for (size_t row = range.begin(); all_present && row < range.end(); ++row) {
+        const auto* row_columns_begin = S.m_col_indices.data() + S.m_row_pointers[row];
+        const auto* row_columns_end = S.m_col_indices.data() + S.m_row_pointers[row + 1];
+        all_present = std::find(row_columns_begin, row_columns_end,
+                                static_cast<csr::index_t>(row)) != row_columns_end;
       }
-      return ok;
+      return all_present;
     },
-    [](bool a, bool b) { return a && b; });
+    [](bool left, bool right) { return left && right; });
 }
 
-/// Row i of power of sparsity pattern matrix S^level.
+/// Builds the support of row `row` in the pattern power `S^level`.
 ///
-/// @param frontier  has_full_diagonal(S).
-/// @param walk      Temp array for the exact-length path; untouched on the frontier path.
-template <class Accumulator>
-void pattern_power_row(const csr::CSRMatrix<int>& S, size_t i, int level, bool frontier,
-                       Accumulator& acc, std::vector<csr::index_t>& walk)
+/// @param level             
+/// @param has_full_diagonal True if every row of S contains its diagonal.
+/// @param reachable         Scratch set and output row.
+/// @param exact_hop_nodes   Scratch storage for exact-hop expansion without a full diagonal.
+inline void single_row_power(const csr::CSRMatrix<int>& S, size_t row, int level,
+                             bool has_full_diagonal,
+                             detail::dense_index_set& reachable,
+                             std::vector<csr::index_t>& exact_hop_nodes)
 {
   const auto& row_pointers = S.m_row_pointers;
   const auto& col_indices = S.m_col_indices;
-  const auto row_width = [&](const csr::index_t* beg, const csr::index_t* end) {
-    size_t w = 0;
-    for (; beg != end; ++beg)
-      w += row_pointers[*beg + 1] - row_pointers[*beg];
-    return w;
-  };
-  const csr::index_t* row_beg = col_indices.data() + row_pointers[i];
-  const csr::index_t* row_end = col_indices.data() + row_pointers[i + 1];
+  const csr::index_t* row_columns_begin = col_indices.data() + row_pointers[row];
+  const csr::index_t* row_columns_end = col_indices.data() + row_pointers[row + 1];
 
-  // Frontier expansion path
-  if (frontier || level <= 1) {
-    // For level <= 1, accumulator size estimate is number of entries in the current row
-    // For higher powers, the estimates is the sum of the width of the rows referenced
-    // by the current row's columns
-    acc.reset(level <= 1 ? static_cast<size_t>(row_end - row_beg) : row_width(row_beg, row_end));
-    for (const csr::index_t* col = row_beg; col != row_end; ++col)
-      acc.insert(*col);
+  // With a full diagonal, a breadth-first search that expands each node once.
+  if (has_full_diagonal || level <= 1) {
+    reachable.reset();
+    for (const csr::index_t* column = row_columns_begin; column != row_columns_end; ++column)
+      reachable.insert(*column);
 
-    size_t lo = 0;
-    for (int l = 2; l <= level; ++l) {
-      // hi captures the number of members discovered so far
-      const size_t hi = acc.members.size();
-      if (lo == hi)
-        break;
-      for (size_t m = lo; m < hi; ++m) {
-        const csr::index_t k = acc.members[m];
-        if (k == i)
-          continue;
-        // Add all the unique column indices reachable from k in one hop
-        for (size_t p = row_pointers[k]; p < row_pointers[k + 1]; ++p)
-          acc.insert(col_indices[p]);
+    // The frontier is the part of `members` added by the previous hop.
+    size_t frontier_begin = 0;
+    for (int hop = 2; hop <= level; ++hop) {
+      const size_t frontier_end = reachable.members.size();
+      if (frontier_begin == frontier_end)
+        break; // The previous hop added nothing, so later hops cannot either.
+
+      for (size_t member = frontier_begin; member < frontier_end; ++member) {
+        const csr::index_t node = reachable.members[member];
+        if (node == row)
+          continue; // This row's columns were already added when seeding the set.
+
+        for (size_t entry = row_pointers[node]; entry < row_pointers[node + 1]; ++entry)
+          reachable.insert(col_indices[entry]);
       }
-      lo = hi;
+      frontier_begin = frontier_end;
     }
     return;
   }
 
-  // Not all rows have diagonal, complete walk path
-  walk.assign(row_beg, row_end);
-  for (int l = 2; l <= level; ++l) {
-    acc.reset(row_width(walk.data(), walk.data() + walk.size()));
-    for (const csr::index_t k : walk) {
-      for (size_t p = row_pointers[k]; p < row_pointers[k + 1]; ++p)
-        acc.insert(col_indices[p]);
+  // Without a full diagonal, a node reached in one hop may not be reachable in
+  // the next, so each exact-hop set is built separately from the previous one.
+  exact_hop_nodes.assign(row_columns_begin, row_columns_end);
+  for (int hop = 2; hop <= level; ++hop) {
+    reachable.reset();
+    for (const csr::index_t node : exact_hop_nodes) {
+      for (size_t entry = row_pointers[node]; entry < row_pointers[node + 1]; ++entry)
+        reachable.insert(col_indices[entry]);
     }
-    if (l < level)
-      walk.assign(acc.members.begin(), acc.members.end());
+    if (hop < level)
+      exact_hop_nodes.assign(reachable.members.begin(), reachable.members.end());
   }
 }
 
-/// Per-thread output for one-pass row construction.
-struct row_buffer {
-  struct piece { size_t row_begin, row_end, offset; };
-  std::vector<csr::index_t> buf;
-  std::vector<piece> pieces;
+/// Rows computed by one thread.
+struct thread_row_buffer {
+  /// A contiguous range of rows [row_begin, row_end) stored in `col_indices`.
+  struct row_block {
+    size_t row_begin;
+    size_t row_end;
+    size_t buffer_offset;  // Start of this block in `col_indices`.
+  };
+
+  std::vector<csr::index_t> col_indices;  // Column indices of all blocks, back to back.
+  std::vector<row_block> row_blocks;      // One entry per range processed by this thread.
 };
 
-/// Assembles per-thread row buffers after `out`'s row pointers have been scanned.
-template <class Locals, class Get>
-void assemble_rows(Locals& locals, Get&& get_buffer, csr::CSRMatrix<int>& out) {
+/// Copies the rows held in the per-thread buffers into `out` and sets all values to 1.
+///
+/// @param workspaces      Range of per-thread objects.
+/// @param get_row_buffer  Returns the `thread_row_buffer` of one per-thread object.
+template <class Workspaces, class GetRowBuffer>
+void assemble_rows(Workspaces& workspaces, GetRowBuffer&& get_row_buffer, csr::CSRMatrix<int>& out) {
   out.m_col_indices.resize(out.m_nnz);
   out.m_vals.resize(out.m_nnz);
 
-  std::vector<std::pair<const row_buffer*, row_buffer::piece>> all;
-  for (auto& l : locals) {
-    const row_buffer& rb = get_buffer(l);
-    for (const auto& p : rb.pieces)
-      all.push_back({&rb, p});
+  // Collect the blocks of all threads.
+  std::vector<std::pair<const thread_row_buffer*, thread_row_buffer::row_block>> blocks_to_copy;
+  for (auto& workspace : workspaces) {
+    const thread_row_buffer& buffer = get_row_buffer(workspace);
+    for (const auto& block : buffer.row_blocks)
+      blocks_to_copy.push_back({&buffer, block});
   }
-  tbb::parallel_for(tbb::blocked_range<size_t>(0, all.size()), [&](const tbb::blocked_range<size_t>& r) {
-    for (size_t t = r.begin(); t < r.end(); ++t) {
-      const auto& [rb, p] = all[t];
-      const size_t dst = out.m_row_pointers[p.row_begin];
-      const size_t len = out.m_row_pointers[p.row_end] - dst;
-      std::copy_n(rb->buf.begin() + p.offset, len, out.m_col_indices.begin() + dst);
-      std::fill_n(out.m_vals.begin() + dst, len, 1);
-    }
-  });
+
+  // Blocks cover disjoint row ranges, so the copies never overlap.
+  tbb::parallel_for(tbb::blocked_range<size_t>(0, blocks_to_copy.size()),
+    [&](const tbb::blocked_range<size_t>& range) {
+      for (size_t i = range.begin(); i < range.end(); ++i) {
+        const auto& [buffer, block] = blocks_to_copy[i];
+        const size_t output_offset = out.m_row_pointers[block.row_begin];
+        const size_t num_entries = out.m_row_pointers[block.row_end] - output_offset;
+        std::copy_n(buffer->col_indices.begin() + block.buffer_offset, num_entries,
+                    out.m_col_indices.begin() + output_offset);
+        std::fill_n(out.m_vals.begin() + output_offset, num_entries, 1);
+      }
+    });
 }
 
-/// Computes `out = S^level` in one pass using the accumulator.
-template <class Accumulator>
-void powers_of_pattern(const csr::CSRMatrix<int>& S, const int level, csr::CSRMatrix<int>& out) {
+/// Computes the pattern of S^level in `out`. Each row is computed once into a
+/// per-thread buffer, then copied into `out` after the row sizes have been scanned into
+/// row pointers.
+///
+/// @param S      Square pattern.
+/// @param level  >= 1.
+/// @param out    Overwritten with the result. Must not be the same object as `S`.
+inline void powers_of_pattern(const csr::CSRMatrix<int>& S, const int level, csr::CSRMatrix<int>& out) {
   assert(S.m_rows == S.m_cols && "Pattern extension needs a square pattern.");
-  const size_t n = S.m_rows;
-  const bool frontier = has_full_diagonal(S);
+  const size_t num_rows = S.m_rows;
+  const bool has_diagonal = has_full_diagonal(S);
 
-  out.m_rows = n;
+  out.m_rows = num_rows;
   out.m_cols = S.m_cols;
-  out.m_row_pointers.assign(n + 1, 0);
+  out.m_row_pointers.assign(num_rows + 1, 0);
 
-  struct local_t {
-    Accumulator acc;
-    std::vector<csr::index_t> walk;
-    row_buffer rows;
+  /// Scratch storage and computed rows of one thread.
+  struct thread_workspace {
+    detail::dense_index_set reachable;
+    std::vector<csr::index_t> exact_hop_nodes;
+    thread_row_buffer computed_rows;
   };
-  tbb::enumerable_thread_specific<local_t> locals([&] { return local_t{Accumulator(S.m_cols), {}, {}}; });
-
-  tbb::parallel_for(tbb::blocked_range<size_t>(0, n), [&](const tbb::blocked_range<size_t>& r) {
-    local_t& L = locals.local();
-    L.rows.pieces.push_back({r.begin(), r.end(), L.rows.buf.size()});
-    for (size_t i = r.begin(); i < r.end(); ++i) {
-      pattern_power_row(S, i, level, frontier, L.acc, L.walk);
-      auto& m = L.acc.members;
-      std::sort(m.begin(), m.end());
-      L.rows.buf.insert(L.rows.buf.end(), m.begin(), m.end());
-      out.m_row_pointers[i + 1] = m.size();
-    }
+  tbb::enumerable_thread_specific<thread_workspace> workspaces([&] {
+    return thread_workspace{detail::dense_index_set(S.m_cols), {}, {}};
   });
 
+  tbb::parallel_for(tbb::blocked_range<size_t>(0, num_rows),
+    [&](const tbb::blocked_range<size_t>& range) {
+      thread_workspace& workspace = workspaces.local();
+      thread_row_buffer& computed_rows = workspace.computed_rows;
+
+      // This range's rows are appended to the buffer starting at its current end.
+      computed_rows.row_blocks.push_back({range.begin(), range.end(), computed_rows.col_indices.size()});
+
+      for (size_t row = range.begin(); row < range.end(); ++row) {
+        single_row_power(S, row, level, has_diagonal, workspace.reachable, workspace.exact_hop_nodes);
+
+        auto& row_columns = workspace.reachable.members;
+        std::sort(row_columns.begin(), row_columns.end());
+        computed_rows.col_indices.insert(computed_rows.col_indices.end(),
+                                         row_columns.begin(), row_columns.end());
+
+        // Store the row size for now; scanRowSize() turns sizes into row pointers.
+        out.m_row_pointers[row + 1] = row_columns.size();
+      }
+    });
+
   out.m_nnz = out.scanRowSize();
-  assemble_rows(locals, [](const local_t& l) -> const row_buffer& { return l.rows; }, out);
+  assemble_rows(workspaces,
+                [](const thread_workspace& workspace) -> const thread_row_buffer& {
+                  return workspace.computed_rows;
+                },
+                out);
 }
 
 /// Replaces `S` with its level-th pattern power.
@@ -327,13 +294,7 @@ inline void extend_pattern(csr::CSRMatrix<int>& S, const int level) {
     return;
 
   csr::CSRMatrix<int> out;
-
-  if (spgemm_acc == spgemm_accumulator::hash) {
-    powers_of_pattern<detail::hash_index_set>(S, level, out);
-  } else {
-    powers_of_pattern<detail::dense_index_set>(S, level, out);
-  }
-  
+  powers_of_pattern(S, level, out);
   swap(S, out);
 }
 

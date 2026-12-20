@@ -1,9 +1,9 @@
 #pragma once
 
-/// BLAS-1 style vector kernels and sparse matrix operations. The building blocks of
-/// GMRES, preconditioner applications and AMG setup.
+/// BLAS-1 style vector kernels and sparse matrix operations used by GMRES and the
+/// preconditioner applications.
 
-#include "sam_hpc/core/spgemm.hpp"
+#include "sam_hpc/core/CSRMatrix.hpp"
 
 /// Computes the inner product of two vectors a = (u^T)v.
 template<typename T>
@@ -11,7 +11,7 @@ T innerProduct(const std::vector<T>& vec1, const std::vector<T>& vec2) {
   assert((vec1.size() == vec2.size()) && "Vectors must be of same size");
   const size_t n = vec1.size();
 
-  // Using tbb::parallel_deterministic_reduce to proudce deterministic output for
+  // Using tbb::parallel_deterministic_reduce to produce deterministic output for
   // reduction of a vector of doubles. Minimum chunk size of reduce_grain prevents
   // smaller chunks and increased overhead.
   return tbb::parallel_deterministic_reduce(
@@ -188,24 +188,6 @@ void residual(const std::vector<T>& rhs, const csr::CSRMatrix<T>& A,
     }
   );
 }
-
-/// Computes the product of two CSR matrices C = A * B.
-template <typename T>
-csr::CSRMatrix<T> matrix_product(const csr::CSRMatrix<T> &A, const csr::CSRMatrix<T> &B, 
-                                bool sort = false)
-{
-  assert(A.m_cols == B.m_rows && "Matrix dimensions incompatible for multiplication");
-  csr::CSRMatrix<T> C;
-  
-  if (spgemm_acc == spgemm_accumulator::hash) {
-    spgemm_hash(A, B, C, sort);
-  } else {
-    spgemm_saad(A, B, C, sort);
-  }
-
-  return C;
-}
-
 
 namespace csr::detail {
 

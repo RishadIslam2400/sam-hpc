@@ -1,7 +1,6 @@
 #pragma once
 
 #include <tbb/parallel_for.h>
-#include <tbb/partitioner.h>
 #include <tbb/parallel_reduce.h>
 #include <tbb/blocked_range.h>
 #include <tbb/task_arena.h>
@@ -14,7 +13,6 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
-#include <thread>
 #include <vector>
 
 #ifdef __linux__
@@ -24,40 +22,6 @@
 
 /// Thread count used by algorithm-specific scheduling (default 16).
 inline int num_threads = 16;
-
-/// Accumulator selected by sparse matrix products and pattern extension.
-enum class spgemm_accumulator { dense, hash };
-inline spgemm_accumulator spgemm_acc = spgemm_accumulator::dense;
-
-inline const char* to_string(spgemm_accumulator a) {
-  return a == spgemm_accumulator::dense ? "dense" : "hash";
-}
-
-/// How the map distributes its rows over threads. `dynamic` is TBB's default auto partitioner:
-/// ranges are split on demand and idle threads steal work. `static_blocks` gives each thread one
-/// contiguous block of equal row count, as OpenMP's schedule(static) does. `fine` hands out one
-/// row at a time (simple partitioner, grain 1). The map is bitwise identical under all three.
-enum class row_schedule { dynamic, static_blocks, fine };
-inline row_schedule map_schedule = row_schedule::dynamic;
-
-inline const char* to_string(row_schedule s) {
-  switch (s) {
-    case row_schedule::static_blocks: return "static";
-    case row_schedule::fine: return "fine";
-    default: return "dynamic";
-  }
-}
-
-/// Runs body(blocked_range) over [0, n) with the given schedule.
-template <class Body>
-void parallel_rows(size_t n, row_schedule s, const Body& body) {
-  if (s == row_schedule::static_blocks)
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, n), body, tbb::static_partitioner{});
-  else if (s == row_schedule::fine)
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, n, 1), body, tbb::simple_partitioner{});
-  else
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, n), body);
-}
 
 /// Minimum TBB chunk sizes for vector loops, row-wise matrix loops, and reductions.
 inline size_t vector_grain = 4096;
@@ -104,7 +68,7 @@ inline std::vector<int> physical_cores() {
   return cores;
 }
 
-/// Binds TBB workers and dedicated worker threads to distinct physical cores.
+/// Binds TBB worker threads to distinct physical cores.
 /// Construct one before parallel work and keep it alive for the duration of the run.
 /// Cores are assigned in the order returned by physical_cores().
 class ThreadPinner : public tbb::task_scheduler_observer {
@@ -112,13 +76,13 @@ public:
   ThreadPinner() : m_cores(physical_cores()), m_generation(++s_generations) {
     // Initialize the arena before enabling the observer
     (void)tbb::this_task_arena::max_concurrency();
-    s_active = this;
+    s_active_cores = m_cores;
     observe(true);
     claim();
   }
   ~ThreadPinner() override {
     observe(false);
-    s_active = nullptr;
+    s_active_cores.clear();
   }
   
   // Copying is disabled
@@ -132,6 +96,22 @@ public:
   /// Returns the number of threads assigned a physical core so far.
   int pinned() const { return std::min(m_next.load(), cores()); }
 
+  /// Cores of the live pinner, or empty if there is none. Threads of another runtime (OpenMP)
+  /// need this: they inherit the main thread's one-core mask and must be bound explicitly.
+  static const std::vector<int>& active_cores() { return s_active_cores; }
+
+  /// Binds the calling thread to one logical CPU.
+  static void bind(int cpu) {
+#ifdef __linux__
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+#else
+    (void)cpu;
+#endif
+  }
+
   void report(int threads) const {
     std::printf("# thread pinning: one thread per physical core, %d cores available", cores());
     if (threads > cores()) {
@@ -139,14 +119,6 @@ public:
                   threads, threads - cores());
     }
     std::printf("\n");
-  }
-
-  /// Binds a thread with a fixed id to core `slot` (launchThreadsWithID).
-  static void bind_slot(int slot) {
-    if (s_active && slot < s_active->cores()) {
-      bind(s_active->m_cores[slot]);
-      owner() = s_active->m_generation;
-    }
   }
 
 private:
@@ -165,49 +137,16 @@ private:
       bind(m_cores[slot]);
   }
 
-  // Bind a thread to a physical core
-  static void bind(int cpu) {
-#ifdef __linux__
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    CPU_SET(cpu, &set);
-    pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
-#else
-    (void)cpu;
-#endif
-  }
-
   // Per thread state
   static unsigned& owner() {
     thread_local unsigned generation = 0;
     return generation;
   }
 
-  static inline ThreadPinner* s_active = nullptr;
   static inline std::atomic<unsigned> s_generations{0};
+  static inline std::vector<int> s_active_cores;
 
   std::vector<int> m_cores;
   std::atomic<int> m_next{0};
   unsigned m_generation;
 };
-
-/// Runs `f(thread_id)` on num_threads dedicated threads and joins them.
-///
-/// This is used when the caller requires all participants to be active simultaneously,
-/// which TBB parallel_for does not guarantee.
-///
-/// Each thread binds to the corresponding physical core when a ThreadPinner is active.
-template <typename Func>
-void launchThreadsWithID(Func&& f) {
-    std::vector<std::thread> threads;
-    threads.reserve(num_threads);
-    for (int t = 0; t < num_threads; ++t) {
-        threads.emplace_back([f, t]() mutable {
-            ThreadPinner::bind_slot(t);
-            f(t);
-        });
-    }
-    for (auto& thread : threads) {
-        thread.join();
-    }
-}
