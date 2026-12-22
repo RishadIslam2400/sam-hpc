@@ -16,12 +16,15 @@ Outputs (in --out):
   balance.csv    balance_bench map time and per-thread busy time (if results/raw/paper_balance exists)
   balance_cost.csv, balance_model.csv   row-cost spread and equal-block model per pattern
   internals.csv  phase_bench per-pattern internals parsed from the logs: |I|, |J|, GFLOP, GFLOP/s, residual
-  precond.csv    ILUT against ParILUT: every row of parilut_params, precond_sequence and precond_e2e
+  precond.csv    ILUT against ParILUT: every row of parilut_params, precond_sequence, precond_e2e
+                 and precond_scaling
   precond_summary.md   the same as tables: parameter study, sequence totals, time against threads
+                 for one pair, and time for the whole sequence against threads
   PROVENANCE.md  which raw directory supplied which (problem, experiment), with its commit
 
 The ILUT/ParILUT rows are kept out of runs.csv, whose rows are all ILUT, so plot_paper.py never mixes
-the two. They come from results/raw/paper_parilut if it exists, or from --run or --precond. With several
+the two. They come from results/raw/paper_parilut and results/raw/paper_precond_scaling where those exist,
+or from --run or --precond. With several
 --precond directories, a later one replaces a (problem, experiment) of an earlier one.
 
 Selection rules, and why:
@@ -49,10 +52,11 @@ BIG = "paper_big_elast3d"
 PARAMS_OLD = "params_luigi"
 PARAMS_NEW = "params_column_v2"
 PARILUT = "paper_parilut"  # ILUT vs ParILUT run; optional until it exists
+PRECOND_SCALING = "paper_precond_scaling"  # precond_scaling run (sequence vs threads); optional until it exists
 BALANCE = "paper_balance"  # load-balance run (balance_bench); optional until it exists
 
 EXPERIMENTS = ["params", "sequence", "scaling", "e2e", "side", "periodic"]  # balance is merged separately
-PRECOND_EXPERIMENTS = ["parilut_params", "precond_sequence", "precond_e2e"]
+PRECOND_EXPERIMENTS = ["parilut_params", "precond_sequence", "precond_e2e", "precond_scaling"]
 
 # (problem, experiment) -> origin directory, for every experiment except params (see params_rows).
 SOURCES = {}
@@ -205,6 +209,20 @@ def merge_precond(dirs: list, out: Path) -> bool:
                                  int(method_rows.iters.sum()), num_not_converged])
             summary_lines += md_table(["preconditioner", "method", "systems", "P_0 setup (s)", "setup (s)", "map (s)",
                                        "GMRES (s)", "total (s)", "iterations", "not converged"], rows)
+        elif experiment == "precond_scaling":
+            # Time for the whole sequence against thread count, one row per preconditioner, method and quantity.
+            thread_counts = sorted(experiment_rows.threads.unique())
+            rows = []
+            for (precond_label, method), group in experiment_rows[experiment_rows["mode"] != "target"].groupby(
+                    ["precond", "method"], sort=False):
+                by_threads = group.groupby("threads")
+                totals_ms, systems = by_threads.total_min_ms.sum(), by_threads.size()
+                for quantity, times_ms in [("sequence total", totals_ms), ("mean per system", totals_ms / systems)]:
+                    rows.append([precond_label, method, quantity]
+                                + [seconds(times_ms[t]) if t in times_ms.index else "--" for t in thread_counts]
+                                + [int(systems.max()), int((group.converged == 0).sum())])
+            summary_lines += md_table(["preconditioner", "method", "time (s)"] + [f"{t} threads" for t in thread_counts]
+                                      + ["systems", "not converged (all counts)"], rows)
         else:
             # precond_e2e: time against thread count, one row per preconditioner, method and quantity.
             thread_counts = sorted(experiment_rows.threads.unique())
@@ -249,9 +267,10 @@ def main() -> int:
         if not merge_precond(dirs, args.out):
             raise SystemExit(f"error: none of {', '.join(PRECOND_EXPERIMENTS)} found in {', '.join(map(str, dirs))}")
         return 0
-    parilut_dir = args.run or args.raw / PARILUT
-    if parilut_dir.is_dir():
-        merge_precond([parilut_dir.resolve()], args.out)
+    precond_dirs = [args.run] if args.run else [args.raw / PARILUT, args.raw / PRECOND_SCALING]
+    precond_dirs = [directory.resolve() for directory in precond_dirs if directory.is_dir()]
+    if precond_dirs:
+        merge_precond(precond_dirs, args.out)
 
     # Choose where each (problem, experiment) comes from.
     if args.run:

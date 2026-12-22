@@ -44,6 +44,9 @@
 #                     with S(A_0) and the three criteria (union).
 #   precond_e2e       The pair under each preconditioner at every count in THREADS: recompute, and
 #                     SAM with the three criteria (union).
+#   precond_scaling   The sequence under each preconditioner at every count in THREADS_PSCALE: recompute,
+#                     reuse, and SAM with the relative threshold (union). Time to solve the whole sequence
+#                     against thread count.
 #
 # Output: OUTDIR/<problem>/<experiment>/ holds one .log per benchmark invocation and the CSV
 # files collected from them (see collect), plus OUTDIR/manifest.txt, OUTDIR/build.log and
@@ -61,13 +64,14 @@ THREADS="${THREADS:-1 12 24 48 72 96}"   # scaling and e2e sweeps
 THREADS_MAIN="${THREADS_MAIN:-24}"       # params, sequence, periodic
 THREADS_SIDE="${THREADS_SIDE:-1 24 96}"  # left vs right map
 THREADS_BAL="${THREADS_BAL:-12 24 48 72 96}"  # balance: 1 thread has nothing to balance
+THREADS_PSCALE="${THREADS_PSCALE:-1 24 48 72 96}"  # precond_scaling: whole sequences, so fewer counts
 BAL_REPS="${BAL_REPS:-3}"                # balance: map repetitions
 MAP_REPS="${MAP_REPS:-5}"                # max map repetitions (min 3, 60 s budget)
 SOLVE_REPS="${SOLVE_REPS:-3}"            # timed solves per record for params/e2e/side
 SEQ_SOLVE_REPS="${SEQ_SOLVE_REPS:-1}"    # timed solves per record for sequence/periodic
 PHASE_REPS="${PHASE_REPS:-5}"            # phase_bench repetitions
 PARAMS_FAMILIES="${PARAMS_FAMILIES:-global,column,fixed}"  # families swept by params
-PRECONDS="${PRECONDS:-ilut parilut}"     # precond_sequence and precond_e2e
+PRECONDS="${PRECONDS:-ilut parilut}"     # precond_sequence, precond_e2e and precond_scaling
 NUMA="${NUMA:-1}"                        # 0 = no numactl memory policy
 BUILD="${BUILD:-$ROOT/build-release}"
 GINKGO="${GINKGO:-1}"                    # 0 = do not install Ginkgo
@@ -96,7 +100,7 @@ problem_cd2d() {
 
 	SOLVER="${CD2D_SOLVER:---ilut-fill 50 --ilut-droptol 1e-3 --gmres-restart 1000 --gmres-maxit 1000 --gmres-tol 1e-8 --precond-side right}"
 	# Operating point and parilut_params grid. The fill limit is a multiple of nnz(A).
-	PARILUT="${CD2D_PARILUT:---parilut-sweeps 5 --parilut-fill 8}"
+	PARILUT="${CD2D_PARILUT:---parilut-sweeps 5 --parilut-fill 4}"
 	PARILUT_SWEEPS="${CD2D_PARILUT_SWEEPS:-3 5 7}"
 	PARILUT_FILLS="${CD2D_PARILUT_FILLS:-4 8}"
 
@@ -123,7 +127,7 @@ problem_topopt() {
 
 	SOLVER="${TOPOPT_SOLVER:---ilut-fill 250 --ilut-droptol 1e-3 --gmres-restart 2000 --gmres-maxit 2000 --gmres-tol 1e-8 --precond-side right}"
 	# Operating point and parilut_params grid. The fill limit is a multiple of nnz(A).
-	PARILUT="${TOPOPT_PARILUT:---parilut-sweeps 3 --parilut-fill 2}"
+	PARILUT="${TOPOPT_PARILUT:---parilut-sweeps 3 --parilut-fill 1.5}"
 	PARILUT_SWEEPS="${TOPOPT_PARILUT_SWEEPS:-3 5}"
 	PARILUT_FILLS="${TOPOPT_PARILUT_FILLS:-1 1.5 2 3}"
 
@@ -150,7 +154,7 @@ problem_topopt_big() {
 	SUPPORTED="${TOPOPT_BIG_EXPERIMENTS:-sequence,scaling,e2e,balance}"
 	SOLVER="${TOPOPT_BIG_SOLVER:---ilut-fill 80 --ilut-droptol 1e-3 --gmres-restart 2000 --gmres-maxit 2000 --gmres-tol 1e-8 --precond-side right}"
 	# Operating point and parilut_params grid. The fill limit is a multiple of nnz(A).
-	PARILUT="${TOPOPT_BIG_PARILUT:---parilut-sweeps 3 --parilut-fill 2}"
+	PARILUT="${TOPOPT_BIG_PARILUT:---parilut-sweeps 3 --parilut-fill 1.5}"
 	PARILUT_SWEEPS="${TOPOPT_BIG_PARILUT_SWEEPS:-3 5}"
 	PARILUT_FILLS="${TOPOPT_BIG_PARILUT_FILLS:-1 1.5 2 3}"
 
@@ -179,7 +183,7 @@ problem_elast3d() {
 
 	SOLVER="${ELAST3D_SOLVER:---ilut-fill 80 --ilut-droptol 1e-3 --gmres-restart 2000 --gmres-maxit 2000 --gmres-tol 1e-8 --precond-side right}"
 	# Operating point and parilut_params grid. The fill limit is a multiple of nnz(A).
-	PARILUT="${ELAST3D_PARILUT:---parilut-sweeps 3 --parilut-fill 2}"
+	PARILUT="${ELAST3D_PARILUT:---parilut-sweeps 3 --parilut-fill 1}"
 	PARILUT_SWEEPS="${ELAST3D_PARILUT_SWEEPS:-3 5}"
 	PARILUT_FILLS="${ELAST3D_PARILUT_FILLS:-1 1.5 2 3}"
 	SUPPORTED="${ELAST3D_EXPERIMENTS:-params,sequence,scaling,e2e,periodic,balance}"
@@ -225,7 +229,7 @@ list_has() { [[ ",$1," == *",$2,"* ]]; }
 # Checks
 # ---------------------------------------------------------------------------------------
 PHYS_CORES=$(lscpu -p=CORE,SOCKET | grep -v '^#' | sort -u | wc -l)  # distinct (core, socket) pairs
-for threads in $THREADS $THREADS_MAIN $THREADS_SIDE $THREADS_BAL; do
+for threads in $THREADS $THREADS_MAIN $THREADS_SIDE $THREADS_BAL $THREADS_PSCALE; do
 	if [ "$threads" -gt "$PHYS_CORES" ]; then
 		echo "error: $threads threads requested but this machine has $PHYS_CORES physical cores" >&2
 		exit 1
@@ -398,6 +402,19 @@ exp_precond_e2e() {
 	done
 }
 
+# Relative threshold only (the best criterion on every problem in precond_sequence), so the
+# sequence can be repeated at each thread count.
+exp_precond_scaling() {
+	local exp_dir="$OUTDIR/$1/precond_scaling"
+	for threads in $THREADS_PSCALE; do
+		for precond in $PRECONDS; do
+			run "$exp_dir/seq_${precond}_t$threads.log" "$PIPE_BENCH" $(pipe_common) $(precond_args "$precond") \
+				-t "$threads" --solve-reps "$SEQ_SOLVE_REPS" -a "$TARGET" -b "$SEQ_FIRST" -c "$SEQ_LAST" \
+				-r "sam,$PRECOND_MODES" -u union -p column --column "$COLUMN"
+		done
+	done
+}
+
 exp_balance() {
 	local exp_dir="$OUTDIR/$1/balance"
 	for threads in $THREADS_BAL; do
@@ -465,7 +482,7 @@ if [ "$DRY_RUN" = 0 ]; then
 		echo "dirty files: $(git status --short 2>/dev/null | wc -l)"
 		echo "problems:    $PROBLEMS"
 		echo "experiments: $EXPERIMENTS"
-		echo "THREADS='$THREADS' THREADS_MAIN=$THREADS_MAIN THREADS_SIDE='$THREADS_SIDE'"
+		echo "THREADS='$THREADS' THREADS_MAIN=$THREADS_MAIN THREADS_SIDE='$THREADS_SIDE' THREADS_PSCALE='$THREADS_PSCALE'"
 		echo "MAP_REPS=$MAP_REPS SOLVE_REPS=$SOLVE_REPS SEQ_SOLVE_REPS=$SEQ_SOLVE_REPS PHASE_REPS=$PHASE_REPS NUMA=$NUMA"
 		echo "compiler:    $(${CXX:-g++} --version | head -1)"
 		echo "physical cores: $PHYS_CORES, logical: $(nproc --all)"
@@ -510,7 +527,7 @@ for problem in ${PROBLEMS//,/ }; do
 	PRECOND_MODES="reuse,recompute"
 	"problem_$problem"
 	# The ILUT/ParILUT experiments are available to every problem; they still run only when named in -e.
-	SUPPORTED="$SUPPORTED,parilut_params,precond_sequence,precond_e2e"
+	SUPPORTED="$SUPPORTED,parilut_params,precond_sequence,precond_e2e,precond_scaling"
 	# Generate the cd2d and elast3d sequences on first use; the topopt matrices must be supplied.
 	if [ ! -d "$MATRIX_DIR" ] && [ "$problem" = cd2d ] && [ "$DRY_RUN" = 0 ]; then
 		echo "Generating the cd2d sequence into $MATRIX_DIR ..."
@@ -528,7 +545,7 @@ for problem in ${PROBLEMS//,/ }; do
 			exit 1
 		fi
 	done
-	for experiment in params sequence scaling e2e side periodic balance parilut_params precond_sequence precond_e2e; do
+	for experiment in params sequence scaling e2e side periodic balance parilut_params precond_sequence precond_e2e precond_scaling; do
 		list_has "$EXPERIMENTS" "$experiment" || continue
 		list_has "$SUPPORTED" "$experiment" || { echo "[$problem] skipping $experiment (not in this problem's experiment list)"; continue; }
 		"exp_$experiment" "$problem"
